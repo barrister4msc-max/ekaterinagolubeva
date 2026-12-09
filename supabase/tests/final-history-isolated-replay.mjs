@@ -140,6 +140,23 @@ async function verifyRpcAccess(db) {
   await probe("authenticated", audit, "42501");
   await probe("kati_internal_kb_writer", audit);
   await probe("supabase_read_only_user", audit);
+  // Positive UI scenario: a synthetic admin archives and restores a real row.
+  // The user, trigger-created profile/role, and intake are all rolled back.
+  await db.query("BEGIN");
+  try {
+    const uid = "00000000-0000-4000-8000-000000000002";
+    const sid = "00000000-0000-4000-8000-000000000003";
+    await db.query("INSERT INTO auth.users (id, email) VALUES ($1, 'e06-rpc@example.invalid')", [uid]);
+    await db.query("INSERT INTO public.user_roles (user_id, role) VALUES ($1, 'admin') ON CONFLICT DO NOTHING", [uid]);
+    await db.query("INSERT INTO public.document_intake_sessions (id, template_code, created_by) VALUES ($1, 'tax_explanations', $2)", [sid, uid]);
+    await db.query("SET LOCAL ROLE authenticated");
+    await db.query("SELECT set_config('request.jwt.claim.sub', $1, true)", [uid]);
+    for (const [name, archived] of [["archive_document_intake_session", true], ["restore_document_intake_session", false]]) {
+      await db.query(`SELECT public.${name}($1)`, [sid]);
+      const result = await db.query("SELECT archived_at IS NOT NULL AS archived FROM public.document_intake_sessions WHERE id = $1", [sid]);
+      if (result.rows[0]?.archived !== archived) throw new Error(`Admin ${name} did not update visible intake`);
+    }
+  } finally { await db.query("ROLLBACK"); }
   // Trigger execution must remain functional without browser RPC EXECUTE.
   await db.query("BEGIN");
   try {
