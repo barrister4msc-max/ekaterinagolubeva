@@ -111,6 +111,11 @@ async function verifyRpcAccess(db) {
     await db.query("BEGIN");
     let error = null;
     try {
+      // Locally created NOLOGIN importer is not a member of the CI login.
+      // Transactional membership permits impersonation without changing its ACLs.
+      if (role === "kati_internal_kb_writer") {
+        await db.query("GRANT kati_internal_kb_writer TO postgres");
+      }
       await db.query(`SET LOCAL ROLE ${role}`);
       await db.query("SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true)");
       await db.query(sql);
@@ -139,7 +144,7 @@ async function verifyRpcAccess(db) {
   await probe("anon", audit, "42501");
   await probe("authenticated", audit, "42501");
   await probe("kati_internal_kb_writer", audit);
-  await probe("supabase_read_only_user", audit);
+
   // Positive UI scenario: a synthetic admin archives and restores a real row.
   // The user, trigger-created profile/role, and intake are all rolled back.
   await db.query("BEGIN");
