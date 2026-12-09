@@ -103,6 +103,58 @@ async function fingerprint(db) {
   return { refs, catalog: catalog.rows[0].result, counts };
 }
 
+
+async function verifyRpcAccess(db) {
+  // Each probe rolls back, including errors: no synthetic state reaches the
+  // catalog fingerprint or a later migration. This connection is local only.
+  async function probe(role, sql, expectedCode = null, message = null) {
+    await db.query("BEGIN");
+    let error = null;
+    try {
+      await db.query(`SET LOCAL ROLE ${role}`);
+      await db.query("SELECT set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true)");
+      await db.query(sql);
+    } catch (caught) { error = caught; }
+    finally { await db.query("ROLLBACK"); }
+    if (expectedCode ? error?.code !== expectedCode || (message && !error.message.includes(message)) : error) {
+      throw new Error(`RPC access probe failed for ${role}: ${sql}: ${error?.code || "unexpected success"} ${error?.message || ""}`);
+    }
+  }
+  const nil = "'00000000-0000-4000-8000-000000000000'::uuid";
+  for (const name of ["archive_document_intake_session", "restore_document_intake_session"]) {
+    const sql = `SELECT public.${name}(${nil})`;
+    await probe("anon", sql, "42501");
+    // A logged-in non-admin reaches the function but is rejected by its guard.
+    await probe("authenticated", sql, "P0001", "Access denied");
+  }
+  await probe("anon", `SELECT public.is_admin_or_superadmin(${nil})`, "42501");
+  await probe("authenticated", `DO $ BEGIN IF public.is_admin_or_superadmin(${nil}) IS DISTINCT FROM false THEN RAISE EXCEPTION 'Unexpected admin'; END IF; END $`);
+  for (const name of ["match_legal_knowledge", "match_legal_law_chunks", "match_legal_laws"]) {
+    const sql = `SELECT * FROM public.${name}(NULL::vector, 1)`;
+    await probe("anon", sql, "42501");
+    await probe("authenticated", sql, "42501");
+    await probe("service_role", sql);
+  }
+  const audit = "SELECT * FROM public.kati_legal_source_verification_audit_rows('all')";
+  await probe("anon", audit, "42501");
+  await probe("authenticated", audit, "42501");
+  await probe("service_role", audit);
+  // Trigger execution must remain functional without browser RPC EXECUTE.
+  await db.query("BEGIN");
+  try {
+    await db.query(`CREATE TEMP TABLE e06_trigger_probe (id int, updated_at timestamptz);
+      CREATE TRIGGER e06_timestamp BEFORE UPDATE ON e06_trigger_probe
+      FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+      GRANT SELECT, INSERT, UPDATE ON e06_trigger_probe TO authenticated;
+      INSERT INTO e06_trigger_probe VALUES (1, '2000-01-01');
+      SET LOCAL ROLE authenticated;
+      UPDATE e06_trigger_probe SET id = 2;`);
+    const result = await db.query("SELECT updated_at > '2000-01-02'::timestamptz AS ok FROM e06_trigger_probe");
+    if (result.rows[0]?.ok !== true) throw new Error("Timestamp trigger did not run");
+  } finally { await db.query("ROLLBACK"); }
+  console.log("PASS: RPC role probes, non-admin archive guards and authenticated timestamp trigger");
+}
+
 async function main() {
   const sourceFiles = readdirSync(join(root, "supabase/migrations"))
     .filter((name) => /^\d{14}_.+\.sql$/.test(name)).sort();
@@ -182,6 +234,7 @@ async function main() {
         throw new Error(`Stored replay failed at ${i + 1}/${stored.length} (${migration.version}): ${error.message}`);
       }
       if (migration.version === productionTip) {
+        await verifyRpcAccess(db);
         const atProductionTip = await fingerprint(db);
         const acl = (await db.query(`
           SELECT has_table_privilege('kati_internal_kb_writer','public.legal_law_chunks','SELECT')
