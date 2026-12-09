@@ -138,7 +138,8 @@ async function verifyRpcAccess(db) {
   const audit = "SELECT * FROM public.kati_legal_source_verification_audit_rows('all')";
   await probe("anon", audit, "42501");
   await probe("authenticated", audit, "42501");
-  await probe("service_role", audit);
+  await probe("kati_internal_kb_writer", audit);
+  await probe("supabase_read_only_user", audit);
   // Trigger execution must remain functional without browser RPC EXECUTE.
   await db.query("BEGIN");
   try {
