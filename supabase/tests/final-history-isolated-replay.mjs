@@ -259,6 +259,32 @@ async function main() {
       if (migration.version === productionTip) {
         await verifyRpcAccess(db);
         const atProductionTip = await fingerprint(db);
+        const supplemental = await db.query(`WITH objects AS (
+  SELECT 'views' AS category, jsonb_build_array(n.nspname,c.relname) AS identity,
+    jsonb_build_array(c.relkind,pg_get_viewdef(c.oid,false),c.reloptions,pg_get_userbyid(c.relowner)) AS properties
+  FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+  WHERE c.relkind IN ('v','m') AND n.nspname IN ('public','private','law7_mirror')
+  UNION ALL
+  SELECT 'triggers',jsonb_build_array(n.nspname,c.relname,t.tgname),
+    jsonb_build_array(pg_get_triggerdef(t.oid,false),t.tgenabled)
+  FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+  WHERE NOT t.tgisinternal AND (n.nspname IN ('public','private','law7_mirror') OR (n.nspname IN ('auth','storage') AND t.tgfoid IN
+    (SELECT p.oid FROM pg_proc p JOIN pg_namespace f ON f.oid=p.pronamespace WHERE f.nspname IN ('public','private','law7_mirror'))))
+  UNION ALL
+  SELECT 'schema_acl', jsonb_build_array(n.nspname,pg_get_userbyid(a.grantor),CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END,a.privilege_type),to_jsonb(a.is_grantable)
+  FROM pg_namespace n CROSS JOIN LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a
+  WHERE n.nspname IN ('public','private','law7_mirror')
+  UNION ALL
+  SELECT 'column_acl',jsonb_build_array(n.nspname,c.relname,b.attname,pg_get_userbyid(a.grantor),CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END,a.privilege_type),to_jsonb(a.is_grantable)
+  FROM pg_attribute b JOIN pg_class c ON c.oid=b.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL aclexplode(b.attacl) a
+  WHERE n.nspname IN ('public','private','law7_mirror') AND NOT b.attisdropped AND b.attnum>0
+  UNION ALL
+  SELECT 'default_acl',jsonb_build_array(coalesce(n.nspname,'*'),pg_get_userbyid(d.defaclrole),d.defaclobjtype,CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END,a.privilege_type),to_jsonb(a.is_grantable)
+  FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid=d.defaclnamespace CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+  WHERE n.nspname IN ('public','private','law7_mirror') OR d.defaclnamespace=0
+)
+SELECT category,identity,md5(properties::text) AS digest FROM objects ORDER BY category COLLATE "C",identity`);
+        console.log("E06_CATALOG_ROWS=" + JSON.stringify(supplemental.rows));
         const acl = (await db.query(`
           SELECT has_table_privilege('kati_internal_kb_writer','public.legal_law_chunks','SELECT')
             AND has_table_privilege('kati_internal_kb_writer','public.legal_law_chunks','INSERT')
