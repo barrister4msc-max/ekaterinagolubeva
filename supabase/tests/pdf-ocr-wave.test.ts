@@ -89,6 +89,29 @@ describe("shared bounded PDF OCR wave", () => {
     }
   });
 
+  test("31-page scan resumes after page 12 and preserves the final signature once", async () => {
+    const sections = ["intro", "2.12.1", "2.12.2", "remaining clauses", "appendices and table", "signature E06-END-31"];
+    let interrupted = true;
+    const io = harness(31, async start => {
+      if (start === 12 && interrupted) throw new Error("synthetic interruption");
+      return { text: sections[start / 6], debug: {} };
+    });
+    const run = (state: unknown, text: string) =>
+      processPdfOcrWave(new ArrayBuffer(0), "fixture", state, text, io.dependencies);
+    const first = await run(null, "");
+    expect(first.complete).toBe(false);
+    expect(first.text).toBe(sections.slice(0, 2).join("\n\n"));
+
+    interrupted = false;
+    const second = await run(JSON.parse(JSON.stringify(first.pageIndex)), first.text);
+    expect(second.complete).toBe(false);
+    const final = await run(JSON.parse(JSON.stringify(second.pageIndex)), second.text);
+    expect(final.complete).toBe(true);
+    expect(io.calls.map(c => c.start)).toEqual([0, 6, 12, 12, 18, 24, 30]);
+    expect(io.windows.at(-1)).toEqual([30]);
+    expect(final.text).toBe(sections.join("\n\n"));
+  });
+
   test("601 pages run across 34 invocations without lost, repeated or reordered windows", async () => {
     const io = harness(601);
     let checkpoint: PageIndexState | undefined;
