@@ -43,6 +43,8 @@ export function createLovableOcrExtractor(key: string, fetcher: typeof fetch = f
       }
       const parts: string[] = [];
       for (const block of data.content) {
+        // Reasoning metadata is not part of the extracted document.
+        if (block?.type === "thinking" || block?.type === "redacted_thinking") continue;
         if (block?.type !== "text" || typeof block.text !== "string") {
           return { text: "", debug: { ...debug, error: "ocr_response_invalid" } };
         }
