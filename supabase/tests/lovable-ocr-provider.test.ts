@@ -44,3 +44,18 @@ test("truncated, refused, malformed and throttled results publish no text or pri
     expect(JSON.stringify(result.debug)).not.toContain("PRIVATE");
   }
 });
+
+test("reasoning metadata is excluded from completed OCR text and diagnostics", async () => {
+  for (const metadata of [
+    { type: "thinking", thinking: "PRIVATE_REASONING", signature: "PRIVATE_SIGNATURE" },
+    { type: "redacted_thinking", data: "PRIVATE_DATA" },
+  ]) {
+    const reply = { ...success, content: [metadata, ...success.content] };
+    const result = await createLovableOcrExtractor("test", async () => Response.json(reply))(scan);
+    expect(result.text).toBe("page");
+    expect(JSON.stringify(result)).not.toContain("PRIVATE");
+    const onlyMetadata = await createLovableOcrExtractor("test", async () =>
+      Response.json({ ...success, content: [metadata] }))(scan);
+    expect(onlyMetadata.text).toBe("");
+  }
+});
